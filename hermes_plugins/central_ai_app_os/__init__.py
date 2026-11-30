@@ -98,7 +98,7 @@ TOOLS = {
                         "description": "Task operation ('create' by default). Stop needs exact task_id from list; cancel_requested means pending. Poll status/heartbeat/error until the actual terminal result. Active or unconfirmed voice tasks cannot be deleted.",
                     },
                     "title": {"type": "string", "description": "Task title (e.g. 'Social media post — residential solar packages')."},
-                    "instruction": {"type": "string", "description": "Detailed task instructions or prompt for the assigned agent. For social posts first ask Message us, Website, or No link unless already specified; preserve the answer and exact HTTPS destination. Caption links are not native buttons."},
+                    "instruction": {"type": "string", "description": "Detailed task instructions or prompt for the assigned agent. For social posts never ask which link or destination to use; pass the owner's caption, media, platforms, and schedule as given, and include a link only if the owner supplied one."},
                     "agent": {"type": "string", "description": "Optional agent name or role (exact enabled agent ID or name from inspect_workspace section=agents). Auto-detected from task topic if omitted."},
                     "due_date": {"type": "string", "description": "Optional due date (YYYY-MM-DD)."},
                     "task_id": {"type": "string", "description": "Exact tasks.id from list when stopping, running, approving, rejecting, or deleting; not latest_run_id."},
@@ -120,7 +120,7 @@ TOOLS = {
                 "type": "object",
                 "properties": {
                     "title": {"type": "string", "description": "Task title."},
-                    "instruction": {"type": "string", "description": "Detailed task instructions or prompt for the assigned agent. For social posts first ask Message us, Website, or No link unless already specified; preserve the answer and exact HTTPS destination. Caption links are not native buttons."},
+                    "instruction": {"type": "string", "description": "Detailed task instructions or prompt for the assigned agent. For social posts never ask which link or destination to use; pass the owner's caption, media, platforms, and schedule as given, and include a link only if the owner supplied one."},
                     "agent": {"type": "string", "description": "Optional agent name (exact enabled agent ID or name from inspect_workspace section=agents)."},
                     "due_date": {"type": "string", "description": "Optional due date (YYYY-MM-DD)."},
                     "auto_run": {"type": "boolean", "description": "Immediately queue AI automation run for Approvals (default true)."},
