@@ -84,6 +84,8 @@ class WorkspaceToolsTests(unittest.TestCase):
                 self.assertTrue(json.loads(client.manage_social({'action':'approve_post','run_id':'11111111-1111-4111-8111-111111111111','confirmed':True}))['ok'])
                 self.assertEqual(call.call_args.args[0], 'central_ai_manage_social')
                 self.assertTrue(call.call_args.args[1]['confirmed'])
+                self.assertTrue(json.loads(client.manage_social({'action':'approve_post','confirmed':True,'posts':[{'platform':'facebook','message':'Hello'}]}))['ok'])
+                self.assertEqual(call.call_args.args[1]['posts'][0]['platform'], 'facebook')
                 self.assertTrue(json.loads(client.social_media({'operation':'status'}))['ok'])
                 self.assertEqual(call.call_args.args[0], 'central_ai_social_media')
                 self.assertIn('error', json.loads(client.social_media({'operation':'publish_post','message':'bypass'})))
