@@ -788,14 +788,16 @@ def calculate_solar(
     property_type: str = 'home',
     usage_pattern: str = 'mix',
     battery_interest: str = 'not_sure',
+    purpose: str | None = None,
     tariff_rate_aud: float = 0.30,
-    daily_supply_charge_aud: float = 1.00,
-    feed_in_tariff_aud: float = 0.00,
+    daily_supply_charge_aud: float = 1.50,
+    feed_in_tariff_aud: float = 0.06,
 ) -> dict:
-    """Run the Official Your Choice Solar Website Calculator (planning-v2) from a customer's electricity bill (AUD) or electricity usage (kWh).
-    Returns estimated daily/monthly/annual kWh usage, starting solar panel size (kW / kWp), annual solar generation (kWh), and estimated yearly/monthly/quarterly bill reduction (AUD).
+    """Run the Official Your Choice Solar Website Calculator (planning-v2) from a customer's goal (purpose), electricity bill (AUD), or electricity usage (kWh).
+    Uses 5x daily sunlight (1,825 kWh/kW/year), 475W panels, and monthly bill brackets up to $599/month (6.65/8.55/10.45/13.3 kW; solar + battery by default, or solar only with no battery for 'Lower my bills' / battery_interest='no'); bills of $600+/month return a custom-setup specialist handoff with no automated estimate.
     """
     payload = {
+        'purpose': purpose,
         'bill_amount_aud': bill_amount_aud,
         'usage_kwh': usage_kwh,
         'period': period,

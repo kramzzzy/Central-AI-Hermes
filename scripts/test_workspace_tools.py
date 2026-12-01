@@ -223,5 +223,57 @@ class WorkspaceToolsTests(unittest.TestCase):
             phone.configure_phone_tools()
             self.assertEqual([t['function']['name'] for t in module.get_tool_definitions()],['mcp__michael_os__get_live_weather'])
 
+    def test_solar_calculator_planning_v2_matches_website(self):
+        # 5x sunlight + OpenSolar battery cycling parity: $1,200/quarter ($400/month) -> 13.3 kW + 28.8 kWh -> $4,679/yr.
+        qtr = client.calculate_solar_planning_v2({
+            'bill_amount_aud': 1200,
+            'period': 'quarter',
+            'city': 'Gold Coast, QLD',
+            'battery_interest': 'yes',
+        })
+        self.assertFalse(qtr['custom_setup'])
+        self.assertEqual(qtr['tier'], {'panels': 13.3, 'storage': 28.8})
+        self.assertEqual(qtr['battery_storage_kwh'], 28.8)
+        self.assertEqual(qtr['panel_wattage_w'], 475)
+        self.assertEqual(qtr['estimated_panels'], 28)
+        self.assertEqual(qtr['estimated_annual_savings_aud'], 4082)
+        self.assertEqual(qtr['export_credit_aud'], 596)
+        self.assertEqual(qtr['annual_benefit_aud'], 4679)
+
+        # Solar-only "Lower my bills" excludes battery and gives lower savings than "$0 bill with a battery".
+        lower = client.calculate_solar_planning_v2({
+            'purpose': 'Lower my bills',
+            'bill_amount_aud': 189,
+            'period': 'month',
+            'city': 'Brisbane, QLD',
+        })
+        zero = client.calculate_solar_planning_v2({
+            'purpose': 'Aim for a $0 bill with a battery',
+            'bill_amount_aud': 189,
+            'period': 'month',
+            'city': 'Brisbane, QLD',
+            'battery_interest': 'yes',
+        })
+        self.assertEqual(lower['tier'], {'panels': 6.65, 'storage': 0})
+        self.assertEqual(lower['battery_storage_kwh'], 0)
+        self.assertEqual(lower['estimated_panels'], 14)
+        self.assertEqual(zero['tier'], {'panels': 6.65, 'storage': 18.0})
+        self.assertLess(lower['annual_benefit_aud'], zero['annual_benefit_aud'])
+
+        # $600+/month triggers custom setup with no automated estimate.
+        custom = client.calculate_solar_planning_v2({'bill_amount_aud': 750, 'period': 'month', 'battery_interest': 'not_sure'})
+        self.assertTrue(custom['custom_setup'])
+        self.assertIsNone(custom['recommended_kw'])
+        self.assertIsNone(custom['annual_benefit_aud'])
+        self.assertIn('custom solar and battery setup', custom['summary_for_customer'])
+
+        custom_solar = client.calculate_solar_planning_v2({'bill_amount_aud': 750, 'period': 'month', 'battery_interest': 'no'})
+        self.assertTrue(custom_solar['custom_setup'])
+        self.assertIn('custom solar setup', custom_solar['summary_for_customer'])
+
+        # Fallback workspace includes the synced solar calculator knowledge card.
+        kb_titles = [c['title'] for c in client._DEFAULT_YCS_SNAPSHOT['knowledge']]
+        self.assertIn('YCS — solar calculator (planning-v2)', kb_titles)
+
 if __name__ == '__main__':
     unittest.main()

@@ -105,7 +105,7 @@ class TeamPool:
             "You can inspect live shared workspace records and database/service health read-only using "
             "mcp__michael_os__inspect_workspace. Check current facts with that tool rather than guessing "
             "from memory. Whenever a customer or team member mentions an electricity bill (AUD), kWh usage, "
-            "or asks to calculate solar kWh usage, recommended solar panel system size (kW / 440W panels), or bill savings, "
+            "or asks to calculate solar kWh usage, recommended solar package (kW / 475W panels, solar only for 'Lower my bills' or no-battery requests, or solar + battery otherwise; custom specialist setup with no automated estimate for $600+/month bills), or bill savings, "
             "call mcp__michael_os__calculate_solar (the Official Your Choice Solar Website Calculator, planning-v2) "
             "to give exact starting figures. Your voice is configured separately; your assistant identity is the configured name. "
             "You cannot query arbitrary SQL or change OS records. Approved reference documents and "

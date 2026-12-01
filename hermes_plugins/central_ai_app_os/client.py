@@ -2,6 +2,7 @@
 import errno
 import ipaddress
 import json
+import math
 import os
 import re
 import socket
@@ -168,7 +169,7 @@ class NoRedirect(urllib.request.HTTPRedirectHandler):
 
 _DEFAULT_YCS_SNAPSHOT = {
     "counts": {
-        "knowledge_sources": 11,
+        "knowledge_sources": 12,
         "available_skills": 60,
         "enabled_agents": 5,
         "tasks": 0,
@@ -213,6 +214,31 @@ _DEFAULT_YCS_SNAPSHOT = {
             "title": "YCS — product range summary",
             "category": "Product",
             "content": "Solar Panels: LONGi Hi-MO X10 Explorer (475-490W, up to 24.0% eff, 25yr product/30yr power warranty), LONGi EcoLife All Black (475-495W, up to 24.3% eff, 30yr warranty), LONGi Hi-MO X6 / X6 Max / Scientist 475W; Jinko Tiger Neo / III / 475W; Trina Vertex S+ / G3 / 475W. Inverters: SolaX X1-VAST (5-10kW 1-ph hybrid), SolaX X3-ULTRA (15-30kW 3-ph hybrid), SolaX X3-Hybrid G4; Sungrow SH5.0RS/SH10RS/SH5T/SH10T/SH15T. Batteries: SolaX T-BAT HS36 (7.3-47.9kWh nom / 6.6-43.1kWh usable, 90% DOD), SolaX TSYS-HS51 (10.2-66.5kWh, 100% DOD), HS25; Sungrow SBR/SBH.",
+        },
+        {
+            "id": "ycs-kb-6b-solar-calculator",
+            "title": "YCS — solar calculator (planning-v2)",
+            "category": "Process",
+            "content": (
+                "OFFICIAL YOUR CHOICE SOLAR WEBSITE CALCULATOR (planning-v2, /solar-calculator/):\n"
+                "1. GOALS & SOLAR-ONLY VS SOLAR + BATTERY RULES:\n"
+                "- Aim for a $0 bill with a battery (or backup/storage/EV goals): includes battery storage by default.\n"
+                "- Lower my bills (or any explicit no battery, without a battery, solar only, or panels only request): SOLAR ONLY with NO battery (storage = 0 kWh), unless the customer explicitly asks to include a battery. Solar-only plans produce lower estimated savings than solar + battery because daytime solar is not stored for night use.\n"
+                "- Plan for an EV: includes battery storage by default unless the customer asks for solar only.\n"
+                "2. STARTING PACKAGE BRACKETS BY MONTHLY BILL (UNDER AUD $600/MONTH, 475W PANELS):\n"
+                "- Under $200/month: 6.65 kW solar (14 x 475W panels) + 18 kWh battery (or 6.65 kW solar system, solar only).\n"
+                "- $200 to $249/month: 8.55 kW solar (18 x 475W panels) + 21.6 kWh battery (or 8.55 kW solar system, solar only).\n"
+                "- $250 to $349/month: 10.45 kW solar (22 x 475W panels) + 25.2 kWh battery (or 10.45 kW solar system, solar only).\n"
+                "- $350 to $599/month: 13.3 kW solar (28 x 475W panels) + 28.8 kWh battery (or 13.3 kW solar system, solar only).\n"
+                "- $600/month or more (e.g. $1,800+/quarter): CUSTOM SETUP REQUIRED (no automated system size or savings estimate). Explain in plain English that larger power bills need a tailored design (Custom solar setup for solar only, or Custom solar & battery setup otherwise) and connect them directly with a solar specialist.\n"
+                "3. WEBSITE DEFAULTS & ASSUMPTIONS:\n"
+                "- Average Australian sunshine: 5 hours of peak sun a day (1,825 kWh/kW/year).\n"
+                "- Website example rates when not supplied from a bill: AUD $0.30/kWh usage rate, AUD $1.50/day daily supply charge (deducted from total bills before estimating usage), AUD $0.06/kWh solar feed-in tariff, and 50% daytime direct self-use.\n"
+                "- When battery storage is included, estimated savings account for storing surplus daytime solar for evening/night use.\n"
+                "- Website calculator accepts typed bill/usage figures or up to 3 bill files (PDF, JPG or PNG, 10 MB total) read on-device.\n"
+                "4. HOW TO SHARE RESULTS:\n"
+                "- Always explain in simple, everyday English with no technical jargon (never mention round-trip efficiency, depth of discharge, or kWh/kWp). Present figures as a rough starting guide only: everyday grid connection fees still apply, installation, finance, and rebates are excluded, and actual savings depend on the roof, electricity plan, and power usage."
+            ),
         },
         {
             "id": "ycs-kb-6-customer-service-playbook",
@@ -801,8 +827,25 @@ def get_live_weather(arguments, **kwargs):
     return json.dumps(read_weather(arguments))
 
 
+CUSTOM_SETUP_MONTHLY_MIN = 600.0
+SOLAR_PACKAGE_TIERS = (
+    (200.0, 6.65, 18.0),
+    (250.0, 8.55, 21.6),
+    (350.0, 10.45, 25.2),
+    (CUSTOM_SETUP_MONTHLY_MIN, 13.3, 28.8),
+)
+BATTERY_USABLE_DOD = 0.90
+BATTERY_EFFICIENCY = 0.90
+BATTERY_SURPLUS_CAPTURE = 0.90
+BATTERY_LOAD_CAPTURE = 0.92
+
+
+def _js_round(value: float) -> int:
+    return int(math.floor(value + 0.5))
+
+
 def calculate_solar_planning_v2(arguments=None):
-    """Official Your Choice Solar Website Calculator (planning-v2) — exact math from solar.js."""
+    """Official Your Choice Solar Website Calculator (planning-v2) — exact math from solar.js / lib/solar-calculator.ts."""
     args = dict(arguments or {})
     prop_raw = str(args.get("property_type") or args.get("property") or "Home").strip().lower()
     prop_label = "Farm" if prop_raw == "farm" else ("Business" if prop_raw in {"business", "commercial"} else "Home")
@@ -819,28 +862,32 @@ def calculate_solar_planning_v2(arguments=None):
         self_use = 75.0 if usage_pattern == "daytime" else (25.0 if usage_pattern in {"evenings", "evening"} else 50.0)
 
     bat_raw = str(args.get("battery_interest") or args.get("battery") or "Not sure").strip().lower()
-    battery_label = "Yes" if bat_raw == "yes" else ("No" if bat_raw == "no" else "Not sure")
+    battery_label = "Yes" if bat_raw == "yes" else ("No" if bat_raw in {"no", "false", "none", "solar only", "without"} else "Not sure")
+    battery_interest_norm = "yes" if battery_label == "Yes" else ("no" if battery_label == "No" else "not_sure")
+
+    purpose_raw = str(args.get("purpose") or "").strip()[:180]
+    effective_purpose = purpose_raw or ("Lower my bills" if battery_label == "No" else "Solar and battery savings")
 
     try:
-        import_rate = float(args.get("tariff_rate_aud") or args.get("importRate") or 0.30)
+        import_rate = float(args.get("tariff_rate_aud") if args.get("tariff_rate_aud") is not None else (args.get("importRate") if args.get("importRate") is not None else 0.30))
     except Exception:
         import_rate = 0.30
     try:
-        supply_charge = float(args.get("daily_supply_charge_aud") if args.get("daily_supply_charge_aud") is not None else (args.get("supplyCharge") if args.get("supplyCharge") is not None else 1.0))
+        supply_charge = float(args.get("daily_supply_charge_aud") if args.get("daily_supply_charge_aud") is not None else (args.get("supplyCharge") if args.get("supplyCharge") is not None else 1.50))
     except Exception:
-        supply_charge = 1.0
+        supply_charge = 1.50
     try:
-        export_rate = float(args.get("feed_in_tariff_aud") if args.get("feed_in_tariff_aud") is not None else (args.get("exportRate") if args.get("exportRate") is not None else 0.0))
+        export_rate = float(args.get("feed_in_tariff_aud") if args.get("feed_in_tariff_aud") is not None else (args.get("exportRate") if args.get("exportRate") is not None else 0.06))
     except Exception:
-        export_rate = 0.0
+        export_rate = 0.06
     try:
-        yield_val = float(args.get("yield_kwh_per_kwp") or args.get("yield") or 1400.0)
+        yield_val = float(args.get("yield_kwh_per_kwp") if args.get("yield_kwh_per_kwp") is not None else (args.get("yield") if args.get("yield") is not None else 1825.0))
     except Exception:
-        yield_val = 1400.0
+        yield_val = 1825.0
     try:
-        target_pct = float(args.get("target_pct") or args.get("target") or 80.0)
+        target_pct = float(args.get("target_pct") if args.get("target_pct") is not None else (args.get("target") if args.get("target") is not None else (150.0 if effective_purpose else 80.0)))
     except Exception:
-        target_pct = 80.0
+        target_pct = 150.0 if effective_purpose else 80.0
 
     usage_kwh = args.get("usage_kwh")
     bill_aud = args.get("bill_amount_aud")
@@ -859,6 +906,7 @@ def calculate_solar_planning_v2(arguments=None):
 
     u_val = _clean_float(usage_kwh)
     b_val = _clean_float(bill_aud)
+    orig_b_val = b_val
 
     period_raw = str(args.get("period") or ("monthly" if (b_val and b_val < 420) else "quarterly")).strip().lower()
     if period_raw in {"day", "daily"}:
@@ -894,80 +942,205 @@ def calculate_solar_planning_v2(arguments=None):
             mode = "totalBill"
         if norm_period == "daily":
             norm_period = "monthly"
+            if b_val and b_val > 0:
+                b_val = (b_val * 365.0) / 12.0
         consumption = b_val if (b_val and b_val > 0) else 600.0
 
     periods_per_year = {"daily": 365, "monthly": 12, "quarterly": 4}[norm_period]
-    if mode == "totalBill" and consumption * periods_per_year <= supply_charge * 365:
+    if mode == "totalBill" and consumption * periods_per_year <= supply_charge * 365.0:
         mode = "bill"
 
-    annual_energy_cost = consumption * periods_per_year - (supply_charge * 365 if mode == "totalBill" else 0.0)
+    annual_energy_cost = consumption * periods_per_year - (supply_charge * 365.0 if mode == "totalBill" else 0.0)
     annual_usage = consumption * periods_per_year if mode == "usage" else annual_energy_cost / import_rate
-    generation = annual_usage * target_pct / 100.0
-    capacity = generation / yield_val
-    self_consumed = min(generation * self_use / 100.0, annual_usage)
-    exported = generation - self_consumed
-    bill_reduction = self_consumed * import_rate
-    export_credit = exported * export_rate
-    annual_benefit = bill_reduction + export_credit
+    monthly_bill = (annual_usage * import_rate + supply_charge * 365.0) / 12.0
+    estimated_annual_bill = _js_round(annual_usage * import_rate + supply_charge * 365.0)
+    estimated_monthly_bill = _js_round(estimated_annual_bill / 12.0)
+    estimated_quarterly_bill = _js_round(estimated_annual_bill / 4.0)
 
     daily_kwh = round(annual_usage / 365.0, 1)
     monthly_kwh = round(annual_usage / 12.0, 1)
     quarterly_kwh = round(annual_usage / 4.0, 1)
-    rec_kw = round(capacity, 1)
+    panel_wattage = 475
+
+    exclude_battery = (battery_label == "No") or (
+        battery_label != "Yes"
+        and (
+            bool(re.search(r"\b(no\s+battery|without\s+(?:a\s+)?battery|solar\s+only|panels?\s+only)\b", effective_purpose, re.I))
+            or bool(re.match(r"^lower\s+(?:my\s+)?bills?$", effective_purpose, re.I))
+        )
+    )
+    include_battery = bool(effective_purpose) and not exclude_battery
+    custom_setup = bool(effective_purpose) and monthly_bill >= CUSTOM_SETUP_MONTHLY_MIN
+
+    if custom_setup:
+        custom_label = "custom solar setup" if exclude_battery else "custom solar and battery setup"
+        assumptions = (
+            f"Power bills of AUD ${int(CUSTOM_SETUP_MONTHLY_MIN)}/month or more need a {custom_label} rather than an automated estimate. "
+            "Connect with a solar specialist for a tailored quote."
+        )
+        summary_for_customer = (
+            f"Power bills of AUD ${int(CUSTOM_SETUP_MONTHLY_MIN)}/month or more (your bill works out to around AUD ${estimated_monthly_bill:,}/month) "
+            f"need a {custom_label} rather than an automated estimate. Let's connect you with one of our solar specialists so they can review your roof, "
+            "power supply, and usage properly and prepare an accurate quote."
+        )
+        return {
+            "ok": True,
+            "model": "planning-v2",
+            "purpose": effective_purpose,
+            "tier": None,
+            "custom_setup": True,
+            "battery_storage_kwh": 0,
+            "battery_delivered_kwh": None,
+            "battery_benefit_aud": None,
+            "property": prop_label,
+            "city": city_raw,
+            "mode": mode,
+            "period": norm_period,
+            "period_label": period_label,
+            "input_bill_aud": orig_b_val if mode != "usage" else None,
+            "estimated_daily_kwh": daily_kwh,
+            "estimated_monthly_kwh": monthly_kwh,
+            "estimated_quarterly_kwh": quarterly_kwh,
+            "annual_usage_kwh": round(annual_usage, 1),
+            "estimated_monthly_bill_aud": estimated_monthly_bill,
+            "estimated_quarterly_bill_aud": estimated_quarterly_bill,
+            "recommended_kw": None,
+            "capacity_kwp": None,
+            "estimated_panels": None,
+            "panel_wattage_w": panel_wattage,
+            "daily_generation_kwh": None,
+            "annual_generation_kwh": None,
+            "self_consumed_kwh": None,
+            "exported_kwh": None,
+            "estimated_monthly_savings_aud": None,
+            "estimated_quarterly_savings_aud": None,
+            "estimated_annual_savings_aud": None,
+            "export_credit_aud": None,
+            "annual_benefit_aud": None,
+            "battery_interest": battery_interest_norm,
+            "assumptions": assumptions,
+            "summary_for_customer": summary_for_customer,
+        }
+
+    raw_tier = None
+    if effective_purpose:
+        for max_monthly, panels_kw, storage_kwh in SOLAR_PACKAGE_TIERS:
+            if monthly_bill < max_monthly:
+                raw_tier = (panels_kw, storage_kwh)
+                break
+    tier = {"panels": raw_tier[0], "storage": raw_tier[1] if include_battery else 0} if raw_tier else None
+
+    generation = tier["panels"] * yield_val if tier else (annual_usage * target_pct / 100.0)
+    capacity = tier["panels"] if tier else (generation / yield_val)
+    if tier:
+        battery_storage_kwh = tier["storage"]
+    elif include_battery:
+        battery_storage_kwh = max(25, math.ceil(((annual_usage * (1.0 - self_use / 100.0)) / 365.0 / BATTERY_USABLE_DOD) / 5.0) * 5)
+    else:
+        battery_storage_kwh = 0
+
+    direct_self = min(generation * self_use / 100.0, annual_usage * self_use / 100.0)
+    battery_delivered = 0.0
+    battery_charged = 0.0
+    if battery_storage_kwh > 0:
+        surplus_solar = max(0.0, generation - direct_self)
+        remaining_usage = max(0.0, annual_usage - direct_self)
+        max_annual_discharge = battery_storage_kwh * BATTERY_USABLE_DOD * 365.0
+        battery_delivered = min(
+            surplus_solar * BATTERY_SURPLUS_CAPTURE * BATTERY_EFFICIENCY,
+            remaining_usage * BATTERY_LOAD_CAPTURE,
+            max_annual_discharge,
+        )
+        battery_charged = battery_delivered / BATTERY_EFFICIENCY
+        self_consumed = direct_self + battery_delivered
+        exported = max(0.0, surplus_solar - battery_charged)
+    else:
+        self_consumed = direct_self
+        exported = max(0.0, generation - self_consumed)
+
+    bill_reduction = self_consumed * import_rate
+    export_credit = exported * export_rate
+    battery_benefit = battery_delivered * import_rate - battery_charged * export_rate
+    annual_benefit = bill_reduction + export_credit
+
+    rec_kw = round(capacity, 2)
     cap_kwp = round(capacity, 2)
-    panel_wattage = 440
-    estimated_panels = max(4, round((capacity * 1000.0) / panel_wattage))
-    annual_gen = round(generation)
+    estimated_panels = max(4, _js_round((capacity * 1000.0) / panel_wattage))
+    annual_gen = _js_round(generation)
     daily_gen = round(generation / 365.0, 1)
-    annual_sav = round(bill_reduction)
-    quarterly_sav = round(bill_reduction / 4.0)
-    monthly_sav = round(bill_reduction / 12.0)
+    annual_sav = _js_round(bill_reduction)
+    quarterly_sav = _js_round(bill_reduction / 4.0)
+    monthly_sav = _js_round(bill_reduction / 12.0)
+    export_credit_aud = _js_round(export_credit)
+    annual_benefit_aud = _js_round(annual_benefit)
+    total_monthly_sav = _js_round(annual_benefit / 12.0)
+    has_battery = battery_storage_kwh > 0
+
+    assumptions = (
+        "Simple guide based on your power bill, average Australian sunshine (5 hours of peak sun a day)"
+        + (f", and a {battery_storage_kwh:g} kWh battery that stores daytime solar for night use" if has_battery else "")
+        + ". Everyday grid connection fees still apply, and installation, finance, and rebates are not included. "
+        "Actual savings depend on your roof, electricity plan, and how you use power."
+    )
+    if tier:
+        tier_note = (
+            f" (starting package: {tier['panels']:g} kW solar + {battery_storage_kwh:g} kWh battery)"
+            if has_battery
+            else f" (starting package: {tier['panels']:g} kW solar system, solar only)"
+        )
+    else:
+        tier_note = f" + {battery_storage_kwh:g} kWh battery" if has_battery else ""
 
     if mode == "usage":
         summary_for_customer = (
-            f"Based on your usage of around {daily_kwh} kWh/day (~{round(monthly_kwh):,} kWh/month or {round(annual_usage):,} kWh/year) in {city_raw}, "
-            f"our official solar calculator (planning-v2) shows a starting solar size to explore of {rec_kw} kW (~{estimated_panels} x {panel_wattage}W panels, "
-            f"generating ~{annual_gen:,} kWh/year) and an estimated bill reduction of around AUD ${annual_sav:,}/year (~AUD ${monthly_sav:,}/month)."
+            f"Based on your electricity usage of around {daily_kwh} kWh/day in {city_raw}, "
+            f"a good starting package to look at is {rec_kw:g} kW{tier_note} (~{estimated_panels} x {panel_wattage}W panels), "
+            f"with estimated yearly savings of around AUD ${annual_benefit_aud:,}/year (~AUD ${total_monthly_sav:,}/month)."
         )
     else:
-        disp_bill = round(b_val if (b_val and b_val > 0) else consumption)
+        disp_bill = _js_round(orig_b_val if (orig_b_val and orig_b_val > 0) else consumption)
         summary_for_customer = (
             f"Based on your AUD ${disp_bill:,} {period_label} bill in {city_raw}, "
-            f"our official solar calculator (planning-v2) estimates your electricity usage at around {daily_kwh} kWh/day (~{round(monthly_kwh):,} kWh/month or {round(annual_usage):,} kWh/year), "
-            f"with a starting solar size to explore of {rec_kw} kW (~{estimated_panels} x {panel_wattage}W panels, generating ~{annual_gen:,} kWh/year) "
-            f"and an estimated bill reduction of around AUD ${annual_sav:,}/year (~AUD ${monthly_sav:,}/month)."
+            f"a good starting package to look at is {rec_kw:g} kW{tier_note} (~{estimated_panels} x {panel_wattage}W panels), "
+            f"with estimated yearly savings of around AUD ${annual_benefit_aud:,}/year (~AUD ${total_monthly_sav:,}/month)."
         )
 
     return {
         "ok": True,
         "model": "planning-v2",
+        "purpose": effective_purpose,
+        "tier": tier,
+        "custom_setup": False,
+        "battery_storage_kwh": battery_storage_kwh,
+        "battery_delivered_kwh": _js_round(battery_delivered),
+        "battery_benefit_aud": _js_round(battery_benefit),
         "property": prop_label,
         "city": city_raw,
         "mode": mode,
         "period": norm_period,
         "period_label": period_label,
-        "input_bill_aud": b_val if mode != "usage" else None,
+        "input_bill_aud": orig_b_val if mode != "usage" else None,
         "estimated_daily_kwh": daily_kwh,
         "estimated_monthly_kwh": monthly_kwh,
         "estimated_quarterly_kwh": quarterly_kwh,
         "annual_usage_kwh": round(annual_usage, 1),
+        "estimated_monthly_bill_aud": estimated_monthly_bill,
+        "estimated_quarterly_bill_aud": estimated_quarterly_bill,
         "recommended_kw": rec_kw,
         "capacity_kwp": cap_kwp,
         "estimated_panels": estimated_panels,
         "panel_wattage_w": panel_wattage,
         "daily_generation_kwh": daily_gen,
         "annual_generation_kwh": annual_gen,
-        "self_consumed_kwh": round(self_consumed),
-        "exported_kwh": round(exported),
+        "self_consumed_kwh": _js_round(self_consumed),
+        "exported_kwh": _js_round(exported),
         "estimated_monthly_savings_aud": monthly_sav,
         "estimated_quarterly_savings_aud": quarterly_sav,
         "estimated_annual_savings_aud": annual_sav,
-        "export_credit_aud": round(export_credit),
-        "annual_benefit_aud": round(annual_benefit),
-        "assumptions": (
-            f"Uses AUD ${import_rate:.2f}/kWh, AUD ${supply_charge:.2f}/day supply charge, "
-            f"{int(yield_val):,} kWh/kW/year solar output, {int(target_pct)}% energy target, and {int(self_use)}% self-use."
-        ),
+        "export_credit_aud": export_credit_aud,
+        "annual_benefit_aud": annual_benefit_aud,
+        "battery_interest": battery_interest_norm,
+        "assumptions": assumptions,
         "summary_for_customer": summary_for_customer,
     }
 
