@@ -2,7 +2,15 @@
 
 def tool_options(mode):
     if mode == 'draft-only':
-        return {'enabled_toolsets': [], 'disabled_toolsets': []}
+        disabled = ['desktop_ui', 'browser', 'clarify', 'michael_os']
+        try:
+            from toolsets import get_all_toolsets
+            for ts in get_all_toolsets():
+                if ts not in disabled:
+                    disabled.append(ts)
+        except Exception:
+            pass
+        return {'enabled_toolsets': [], 'disabled_toolsets': disabled}
     if mode != 'tools':
         raise ValueError('Unsupported execution mode')
     from hermes_cli.config import load_config

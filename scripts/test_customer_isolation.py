@@ -95,6 +95,53 @@ class CustomerIsolationTests(unittest.TestCase):
                     exec(compile(ast.Module(body=[default_gate], type_ignores=[]), '<profile routing>', 'exec'), scope)
                     self.assertEqual(config['default'], selected)
 
+    def test_app_tools_fast_path_preserves_json_and_falls_back_on_provider_error(self):
+        import io
+        import urllib.error
+        tree = ast.parse(Path(__file__).with_name('local-bridge.py').read_text(encoding='utf-8'))
+        fn = next(n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name == '_fast_draft_only_completion')
+        scope = dict(os=os, json=json, re=re)
+        exec(compile(ast.Module(body=[fn], type_ignores=[]), '<bridge>', 'exec'), scope)
+        json_reply = json.dumps({
+            'kind': 'action',
+            'tool': 'social_prepare_post',
+            'input': {'platform': 'facebook', 'message': 'Sunny family holiday (note: solar lifestyle)'},
+            'finish': True,
+        })
+        class Response:
+            status = 200
+            def __enter__(self): return self
+            def __exit__(self, *args): pass
+            def read(self): return json.dumps({'choices': [{'finish_reason': 'stop', 'message': {'content': json_reply}}]}).encode()
+        seen = []
+        def provider(request, **kwargs):
+            payload = json.loads(request.data)
+            seen.append((payload['model'], kwargs.get('timeout'), payload['messages'][0]['content']))
+            if len(seen) == 1:
+                raise urllib.error.HTTPError(request.full_url, 502, 'Bad Gateway', {}, io.BytesIO(b'bad gateway'))
+            return Response()
+        messages = [
+            {'role': 'system', 'content': 'You are Social Media. You operate App OS through the supplied role-scoped tool catalog.'},
+            {'role': 'user', 'content': 'Schedule this post for Dec 2 12 PM'},
+        ]
+        with patch.dict(os.environ, {}, clear=True), patch('urllib.request.urlopen', provider):
+            result = scope['_fast_draft_only_completion'](
+                {'model': 'custom/slow-model', 'execution_mode': 'draft-only', 'messages': messages, 'max_tokens': 4096},
+                {'OPENROUTER_API_KEY': 'local-test-only', 'HERMES_CHAT_MODEL': 'deepseek/deepseek-chat-v3-0324'},
+            )
+        self.assertEqual(len(seen), 2)
+        self.assertEqual(seen[0][0], 'custom/slow-model')
+        self.assertEqual(seen[0][1], 90)
+        self.assertEqual(seen[1][0], 'deepseek/deepseek-chat-v3-0324')
+        self.assertEqual(result['choices'][0]['message']['content'], json_reply)
+
+        # Draft-only runtime policy must explicitly disable desktop_ui/browser/clarify/michael_os.
+        from hermes_runtime_policy import tool_options
+        draft_opts = tool_options('draft-only')
+        self.assertEqual(draft_opts['enabled_toolsets'], [])
+        for blocked in ('desktop_ui', 'browser', 'clarify', 'michael_os'):
+            self.assertIn(blocked, draft_opts['disabled_toolsets'])
+
     def test_bootstrap_preserves_managed_models(self):
         tree = ast.parse(Path(__file__).with_name('central_ai_service.py').read_text(encoding='utf-8'))
         body = next(n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name == 'bootstrap').body

@@ -868,13 +868,16 @@ class Handler(BaseHTTPRequestHandler):
    body=json.loads(self.rfile.read(length))
    if body.get('runtime_profile') and body['runtime_profile']!=settings['HERMES_PROFILE']:
     return self.reply(409,{'error':'Hermes profile changed; start a new interaction'})
-   if body.get('execution_mode')=='draft-only' and not body.get('task_files'):
+   if body.get('execution_mode')=='draft-only' and not body.get('task_files') and not body.get('attachments'):
     try:
      fast_res=_fast_draft_only_completion(body,settings)
      if fast_res:
       return self.reply(200,fast_res)
-    except Exception:
-     pass
+    except Exception as exc:
+     try:
+      (ROOT/'.runtime'/'hermes-last-error.log').write_text(f"fast_draft_only fallback: {type(exc).__name__}: {exc}\n",encoding='utf-8')
+     except Exception:
+      pass
    if body.get('context_isolation')=='provided-only':
     return self.reply(503,{'error':'Isolated completion unavailable'})
   except Exception:
@@ -958,7 +961,7 @@ def _recall_hindsight_fast(user_text):
   return []
 
 def _fast_draft_only_completion(body,settings_dict):
- if not isinstance(body,dict) or body.get('execution_mode')!='draft-only' or body.get('task_files'):
+ if not isinstance(body,dict) or body.get('execution_mode')!='draft-only' or body.get('task_files') or body.get('attachments'):
   return None
  msgs=body.get('messages')
  if not isinstance(msgs,list) or not msgs:
@@ -979,7 +982,14 @@ def _fast_draft_only_completion(body,settings_dict):
     if isinstance(uri,str) and len(uri)<=1400000 and re.fullmatch(r'data:image/(?:jpeg|png|webp);base64,[A-Za-z0-9+/]+={0,2}',uri):continue
    return None
  import urllib.request
+ import urllib.error
  api_key=(os.environ.get('OPENROUTER_API_KEY') or settings_dict.get('OPENROUTER_API_KEY') or '').strip().strip('\'"')
+ if not api_key:
+  try:
+   from central_ai_integrations import managed_environment
+   api_key=str(managed_environment().get('OPENROUTER_API_KEY') or '').strip().strip('\'"')
+  except Exception:
+   api_key=''
  if not api_key:
   return None
  base_url=(os.environ.get('OPENROUTER_BASE_URL') or settings_dict.get('OPENROUTER_BASE_URL') or 'https://openrouter.ai/api/v1').rstrip('/')
@@ -1003,7 +1013,8 @@ def _fast_draft_only_completion(body,settings_dict):
  enrichment_lines=[]
  sys_msg_text=str(msgs[0].get('content') or '') if msgs and msgs[0].get('role')=='system' else ''
  isolated=body.get('context_isolation')=='provided-only'
- if not isolated and all_user_msgs and 'OFFICIAL YOUR CHOICE SOLAR WEBSITE CALCULATOR' not in sys_msg_text:
+ is_app_tools=(not isolated) and ('You operate App OS through the supplied role-scoped tool catalog.' in sys_msg_text)
+ if not isolated and not is_app_tools and all_user_msgs and 'OFFICIAL YOUR CHOICE SOLAR WEBSITE CALCULATOR' not in sys_msg_text:
   try:
    from hermes_plugins.central_ai_whatsapp.adapter import _calculate_solar_pre_assessment
    solar_calc_block=_calculate_solar_pre_assessment(' \n '.join(all_user_msgs))
@@ -1011,7 +1022,7 @@ def _fast_draft_only_completion(body,settings_dict):
     enrichment_lines.append(solar_calc_block)
   except Exception:
    pass
- if last_user_msg and not isolated:
+ if last_user_msg and not isolated and not is_app_tools:
   laya_sig=_classify_customer_turn_laya(last_user_msg)
   if laya_sig:
    enrichment_lines.append(f"[LAYA DECISION ENGINE SIGNAL (<15ms ONNX): Customer message intent = {laya_sig['intent']} (confidence {laya_sig['confidence']})]")
@@ -1042,38 +1053,70 @@ def _fast_draft_only_completion(body,settings_dict):
    'role':'system',
    'content':out_msgs[0]['content']+'\n\n'+'\n\n'.join(enrichment_lines),
   }
- payload=json.dumps({
-  'model':model,
-  'messages':out_msgs,
-  'max_tokens':max(int(body.get('max_tokens') or 180),1200),
-  'temperature':0.3,
-  **({'response_format':{'type':'json_object'}} if body.get('response_format')=={'type':'json_object'} else {}),
-  # These hybrid models default to reasoning, which can consume the entire short reply/review budget.
-  **({'reasoning':{'enabled':False}} if isolated and model in {'deepseek/deepseek-v4.1-flash','z-ai/glm-5.2'} else {}),
- }).encode('utf-8')
- req=urllib.request.Request(
-  f"{base_url}/chat/completions",
-  data=payload,
-  headers={
-   'Authorization':f'Bearer {api_key}',
-   'Content-Type':'application/json',
-   'HTTP-Referer':'https://central-ai.app',
-   'X-Title':'Central AI',
-  },
-  method='POST',
- )
- with urllib.request.urlopen(req,timeout=25) as resp:
-  if resp.status!=200:
-   return None
-  data=json.loads(resp.read().decode('utf-8'))
-  choice=(data.get('choices') or [{}])[0]
-  # Never relabel truncated/filtered output as a completed customer reply or review.
-  if choice.get('finish_reason')!='stop':
-   return None
-  content=str(((data.get('choices') or [{}])[0].get('message') or {}).get('content') or '').strip()
-  if not content:
-   return None
-  original_content=content
+ candidate_models=[model]
+ if not isolated and raw_default and raw_default not in candidate_models:
+  candidate_models.append(raw_default)
+ if not isolated and 'deepseek/deepseek-chat-v3-0324' not in candidate_models:
+  candidate_models.append('deepseek/deepseek-chat-v3-0324')
+ timeout_s=25 if isolated else 90
+ data=None
+ used_model=model
+ for idx, candidate_model in enumerate(candidate_models):
+  payload=json.dumps({
+   'model':candidate_model,
+   'messages':out_msgs,
+   'max_tokens':max(int(body.get('max_tokens') or 180),1200),
+   'temperature':0.3,
+   **({'response_format':{'type':'json_object'}} if body.get('response_format')=={'type':'json_object'} else {}),
+   # These hybrid models default to reasoning, which can consume the entire short reply/review budget.
+   **({'reasoning':{'enabled':False}} if (isolated or is_app_tools) and candidate_model in {'deepseek/deepseek-v4.1-flash','z-ai/glm-5.2'} else {}),
+  }).encode('utf-8')
+  req=urllib.request.Request(
+   f"{base_url}/chat/completions",
+   data=payload,
+   headers={
+    'Authorization':f'Bearer {api_key}',
+    'Content-Type':'application/json',
+    'HTTP-Referer':'https://central-ai.app',
+    'X-Title':'Central AI',
+   },
+   method='POST',
+  )
+  try:
+   with urllib.request.urlopen(req,timeout=timeout_s) as resp:
+    if resp.status!=200:
+     continue
+    parsed=json.loads(resp.read().decode('utf-8'))
+    choice=(parsed.get('choices') or [{}])[0]
+    # Never relabel truncated/filtered output as a completed customer reply or review.
+    if choice.get('finish_reason')!='stop':
+     if isolated or idx==len(candidate_models)-1:
+      return None
+     continue
+    text_out=str(((parsed.get('choices') or [{}])[0].get('message') or {}).get('content') or '').strip()
+    if not text_out:
+     if isolated or idx==len(candidate_models)-1:
+      return None
+     continue
+    data=parsed
+    used_model=candidate_model
+    break
+  except urllib.error.HTTPError as exc:
+   if isolated or exc.code not in {400,404,429,502,503,504} or idx==len(candidate_models)-1:
+    raise
+   continue
+  except Exception:
+   if isolated or idx==len(candidate_models)-1:
+    raise
+   continue
+ if not data:
+  return None
+ model=used_model
+ content=str(((data.get('choices') or [{}])[0].get('message') or {}).get('content') or '').strip()
+ if not content:
+  return None
+ original_content=content
+ if not is_app_tools:
   content=re.sub(
    r'\s*[\(\[]\s*(?:next\s+step|step\s*\d|note|internal|checklist|qualification|follow[- ]?up|once\s+they|after\s+they|then\s+ask|ask\s+only)\b[\s\S]*?[\)\]]',
    '',
@@ -1086,45 +1129,45 @@ def _fast_draft_only_completion(body,settings_dict):
    content,
    flags=re.IGNORECASE,
   ).strip()
-  if not content:
-   return None
-  if body.get('response_format')=={'type':'json_object'}:content=original_content
-  raw_out_keys=[]
-  if isinstance(body.get('memory_keys'),list):
-   raw_out_keys.extend(str(k).strip()[:300] for k in body['memory_keys'] if k and str(k).strip())
-  mem_key_out=str(body.get('memory_key') or '').strip()[:300]
-  if mem_key_out and mem_key_out not in raw_out_keys:
-   raw_out_keys.append(mem_key_out)
-  out_tags=[]
-  if raw_out_keys:
-   import hashlib
-   out_tags=list(dict.fromkeys('cust:'+hashlib.sha256(k.encode('utf-8')).hexdigest()[:24] for k in raw_out_keys))
-  if not isolated and re.search(r'\[\[\s*(?:LEAD|BOOK)\s*:',content,flags=re.IGNORECASE):
-   try:
-    from hermes_plugins.central_ai_whatsapp.adapter import _retain_memory_item
-    threading.Thread(
-     target=_retain_memory_item,
-     args=(f"Qualified customer outcome & confirmation: {content}",'Customer Inquiry Pipeline','omni-channel','qualified_lead_outcome',out_tags or ['qualified_lead_outcome']),
-     daemon=True,
-    ).start()
-   except Exception:
-    pass
-  if not isolated and out_tags and last_user_msg:
-   try:
-    from hermes_plugins.central_ai_whatsapp.adapter import _retain_memory_item
-    threading.Thread(
-     target=_retain_memory_item,
-     args=(f"Customer: {last_user_msg}\nAgent reply: {content}",'customer-chat','customer-chat','customer-chat',out_tags),
-     daemon=True,
-    ).start()
-   except Exception:
-    pass
-  return {
-   'model':model,
-   'context_isolation':'provided-only' if isolated else None,
-   'runtime_profile':settings_dict.get('HERMES_PROFILE','leo'),
-   'choices':[{'finish_reason':'stop','message':{'role':'assistant','content':content}}],
-  }
+ if not content:
+  return None
+ if is_app_tools or body.get('response_format')=={'type':'json_object'}:content=original_content
+ raw_out_keys=[]
+ if isinstance(body.get('memory_keys'),list):
+  raw_out_keys.extend(str(k).strip()[:300] for k in body['memory_keys'] if k and str(k).strip())
+ mem_key_out=str(body.get('memory_key') or '').strip()[:300]
+ if mem_key_out and mem_key_out not in raw_out_keys:
+  raw_out_keys.append(mem_key_out)
+ out_tags=[]
+ if raw_out_keys:
+  import hashlib
+  out_tags=list(dict.fromkeys('cust:'+hashlib.sha256(k.encode('utf-8')).hexdigest()[:24] for k in raw_out_keys))
+ if not isolated and not is_app_tools and re.search(r'\[\[\s*(?:LEAD|BOOK)\s*:',content,flags=re.IGNORECASE):
+  try:
+   from hermes_plugins.central_ai_whatsapp.adapter import _retain_memory_item
+   threading.Thread(
+    target=_retain_memory_item,
+    args=(f"Qualified customer outcome & confirmation: {content}",'Customer Inquiry Pipeline','omni-channel','qualified_lead_outcome',out_tags or ['qualified_lead_outcome']),
+    daemon=True,
+   ).start()
+  except Exception:
+   pass
+ if not isolated and not is_app_tools and out_tags and last_user_msg:
+  try:
+   from hermes_plugins.central_ai_whatsapp.adapter import _retain_memory_item
+   threading.Thread(
+    target=_retain_memory_item,
+    args=(f"Customer: {last_user_msg}\nAgent reply: {content}",'customer-chat','customer-chat','customer-chat',out_tags),
+    daemon=True,
+   ).start()
+  except Exception:
+   pass
+ return {
+  'model':model,
+  'context_isolation':'provided-only' if isolated else None,
+  'runtime_profile':settings_dict.get('HERMES_PROFILE','leo'),
+  'choices':[{'finish_reason':'stop','message':{'role':'assistant','content':content}}],
+ }
 
 def _ensure_customer_caller_enabled():
  import sqlite3

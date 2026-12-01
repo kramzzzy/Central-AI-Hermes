@@ -4,6 +4,22 @@ from pathlib import Path
 # This non-interactive surface cannot answer terminal approval prompts. Hermes
 # uses its configured unattended approval policy instead of hanging for input.
 os.environ['HERMES_SESSION_PLATFORM']='api_server'
+def _resolve_job_runtime(resolver, requested_provider, target_model):
+ try:
+  rt=resolver(requested=requested_provider,target_model=target_model)
+  if isinstance(rt,dict) and rt.get('api_key'):
+   return rt
+ except Exception:
+  pass
+ if os.environ.get('OPENROUTER_API_KEY'):
+  return {
+   'provider':'openrouter',
+   'base_url':os.environ.get('OPENROUTER_BASE_URL') or 'https://openrouter.ai/api/v1',
+   'api_mode':'chat_completions',
+   'api_key':os.environ['OPENROUTER_API_KEY'],
+  }
+ return resolver(requested=requested_provider,target_model=target_model)
+
 with contextlib.redirect_stdout(sys.stderr):
  from hermes_profile import load_profile
  home, config = load_profile()
@@ -16,7 +32,7 @@ with contextlib.redirect_stdout(sys.stderr):
  requested_model=body.get('model')
  raw_default=config.get('default') or os.environ.get('HERMES_CHAT_MODEL') or 'deepseek/deepseek-chat-v3-0324'
  model=requested_model if requested_model and requested_model not in {'workspace-default','hermes'} else raw_default
- runtime=resolve_runtime_provider(requested=config.get('provider'),target_model=model)
+ runtime=_resolve_job_runtime(resolve_runtime_provider,config.get('provider'),model)
  kwargs={key:runtime[key] for key in ['provider','api_mode','base_url','api_key','acp_command','acp_args'] if key in runtime}
  if not kwargs.get('api_key') and os.environ.get('OPENROUTER_API_KEY'):
   kwargs['provider']=kwargs.get('provider') or 'openrouter'
