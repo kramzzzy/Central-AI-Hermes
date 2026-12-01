@@ -125,8 +125,34 @@ def test_poll_and_send_auto_reconnect_after_close_or_restart():
             assert 'active conversation changed' in str(exc).lower()
 
 
+def test_clarify_rpc_is_declined_without_blocking():
+    import io
+    import json
+    with tempfile.TemporaryDirectory() as tmp:
+        chat, _ = make_chat(Path(tmp))
+        chat.sid = 'live-sess-bot'
+        chat.stored = 'sess-bot'
+        written = []
+        chat.process.stdin.write.side_effect = written.append
+        frame = {
+            'jsonrpc': '2.0',
+            'id': 'clarify-req-1',
+            'method': 'clarify',
+            'params': {'session_id': 'live-sess-bot', 'question': 'Which destination?'},
+        }
+        chat.process.stdout = io.StringIO(json.dumps(frame) + '\n')
+        chat.read(chat.process)
+        assert chat.requests == {}, 'Clarify requests must never queue as blocking UI prompts'
+        assert len(written) == 1, 'Clarify RPC must receive an immediate JSON-RPC error reply'
+        reply = json.loads(written[0])
+        assert reply['id'] == 'clarify-req-1'
+        assert reply['error']['code'] == -32601
+        assert 'normal reply' in reply['error']['message']
+
+
 if __name__ == '__main__':
     test_idle_lease_does_not_interrupt_or_close()
     test_running_lease_still_interrupts()
     test_poll_and_send_auto_reconnect_after_close_or_restart()
-    print('PASS: idle lease preservation and auto-reconnect on poll/send')
+    test_clarify_rpc_is_declined_without_blocking()
+    print('PASS: idle lease preservation, auto-reconnect, and clarify disabled')

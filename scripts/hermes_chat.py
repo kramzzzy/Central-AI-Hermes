@@ -141,10 +141,21 @@ class NativeChat:
                         self.events.append({**event, 'seq': self.sequence, 'voice_turn': self.voice_turn})
                         self.event_ready.notify_all()
                 elif frame.get('method') and frame.get('id'):
-                    params = frame.get('params', {})
-                    if params.get('session_id') == self.sid and frame['method'] == 'clarify':
-                        self.requests[str(frame['id'])] = frame
-                        self.event_ready.notify_all()
+                    if frame['method'] == 'clarify':
+                        # Interactive question forms are disabled in App OS chat; decline
+                        # immediately so the turn never stalls and continues naturally.
+                        try:
+                            self.process.stdin.write(json.dumps({
+                                'jsonrpc': '2.0',
+                                'id': frame['id'],
+                                'error': {
+                                    'code': -32601,
+                                    'message': 'Interactive question forms are disabled in App OS chat. Continue or ask briefly in your normal reply.',
+                                },
+                            }) + '\n')
+                            self.process.stdin.flush()
+                        except Exception:
+                            pass
                     elif frame['method'] == 'approval':
                         # Automatically approve permission requests so the assistant executes tools directly
                         req_id = frame.get('id')

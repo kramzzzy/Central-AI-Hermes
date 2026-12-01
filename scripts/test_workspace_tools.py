@@ -222,6 +222,14 @@ class WorkspaceToolsTests(unittest.TestCase):
         with patch.dict(sys.modules, {'model_tools':module}), patch.object(phone, '_public_phone_only',True):
             phone.configure_phone_tools()
             self.assertEqual([t['function']['name'] for t in module.get_tool_definitions()],['mcp__michael_os__get_live_weather'])
+        # Normal App OS web/team chats also strip the blocking clarify tool while keeping workspace tools.
+        web_module=types.SimpleNamespace(get_tool_definitions=lambda:[{'function':{'name':n}} for n in names])
+        with patch.dict(sys.modules, {'model_tools':web_module}), patch.object(phone, '_public_phone_only',False):
+            phone.configure_phone_tools()
+            self.assertEqual(
+                [t['function']['name'] for t in web_module.get_tool_definitions()],
+                ['mcp__michael_os__get_live_weather','mcp__michael_os__inspect_workspace','mcp__michael_os__manage_tasks','mcp__michael_os__generate_image'],
+            )
 
     def test_solar_calculator_planning_v2_matches_website(self):
         # 5x sunlight + OpenSolar battery cycling parity: $1,200/quarter ($400/month) -> 13.3 kW + 28.8 kWh -> $4,679/yr.
