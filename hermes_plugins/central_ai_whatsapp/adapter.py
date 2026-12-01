@@ -1045,8 +1045,8 @@ def _forward_customer_whatsapp_to_box3(data: dict, home, is_customer_line: bool)
                             break
             except Exception:
                 pass
-        if not api_key:
-            api_key = 'hermes_standalone_secret_token_32chars'
+        if not api_key or api_key == 'hermes_standalone_secret_token_32chars':
+            api_key = ''
 
         payload = json.dumps({
             'sender_id': sender_id,
@@ -1148,8 +1148,8 @@ def _forward_social_approval_whatsapp_to_box3(data: dict, home, is_customer_line
                             break
             except Exception:
                 pass
-        if not api_key:
-            api_key = 'hermes_standalone_secret_token_32chars'
+        if not api_key or api_key == 'hermes_standalone_secret_token_32chars':
+            api_key = ''
 
         payload = json.dumps({
             'sender_id': sender_id,
@@ -1247,7 +1247,7 @@ def build_engine_adapter(route,member,home,group):
                 return Path('/data/voice-key').read_text(encoding='utf-8').strip()
             except Exception:
                 pass
-        return 'hermes_standalone_secret_token_32chars'
+        return ''
 
     class EngineAdapter(WhatsAppAdapter):
         def _bridge_url(self,path):return f'{base_bridge_url}/text/{path}'

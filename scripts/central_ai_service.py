@@ -118,7 +118,9 @@ def install_memory(home):
 
 def get_standalone_config():
     openrouter_key = os.environ.get('OPENROUTER_API_KEY', '') or 'sk-or-v1-standalone-default-key-32chars'
-    hermes_key = os.environ.get('HERMES_API_KEY', 'hermes_standalone_secret_token_32chars')
+    hermes_key = os.environ.get('HERMES_API_KEY', '').strip()
+    if hermes_key == 'hermes_standalone_secret_token_32chars':
+        hermes_key = ''
     call_speech = 'openrouter'
     return {
         'version': 1,
@@ -157,8 +159,9 @@ def bootstrap(mode, config):
         os.environ.setdefault('HERMES_PROFILE_ROOT', '/opt/data')
         os.environ.setdefault('HERMES_REPO', '/opt/hermes')
         os.environ.setdefault('HERMES_PYTHON', sys.executable)
-        if 'HERMES_API_KEY' not in os.environ or len(os.environ['HERMES_API_KEY']) < 32:
-            os.environ['HERMES_API_KEY'] = 'hermes_standalone_secret_token_32chars'
+        hermes_api_key = os.environ.get('HERMES_API_KEY', '').strip()
+        if len(hermes_api_key) < 32 or hermes_api_key == 'hermes_standalone_secret_token_32chars':
+            raise RuntimeError('A unique HERMES_API_KEY (>=32 chars) is required')
         runtime_env = Path('/opt/os-adapter/.runtime/hermes.env')
         runtime_env.parent.mkdir(parents=True, exist_ok=True)
         env_content = '\n'.join(f'{k}={v}' for k, v in os.environ.items() if v and '\n' not in v)

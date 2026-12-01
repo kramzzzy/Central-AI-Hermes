@@ -24,8 +24,8 @@ for ek, ev in os.environ.items():
   settings.setdefault(ek, ev)
 settings.setdefault('HERMES_PYTHON', os.environ.get('HERMES_PYTHON', sys.executable))
 settings.setdefault('HERMES_VOICE_PROVIDER', os.environ.get('HERMES_VOICE_PROVIDER', settings.get('HERMES_CHAT_PROVIDER', 'openrouter')))
-KEY=(os.environ.get('HERMES_API_KEY') or settings.get('HERMES_API_KEY', 'hermes_standalone_secret_token_32chars')).strip().strip('\'"')
-if len(KEY)<32:raise RuntimeError('A generated bridge secret is required')
+KEY=(os.environ.get('HERMES_API_KEY') or settings.get('HERMES_API_KEY', '')).strip().strip('\'"')
+if len(KEY)<32 or KEY=='hermes_standalone_secret_token_32chars':raise RuntimeError('A unique HERMES_API_KEY (>=32 chars) is required')
 from hermes_installation import restore_installation, Installation
 restore_installation(settings,ROOT)
 profile_environment(settings)  # Fail startup rather than silently selecting default.
@@ -131,12 +131,10 @@ class Handler(BaseHTTPRequestHandler):
    expected = expected[7:].strip().strip('\'"')
   if hmac.compare_digest(token, expected):
    return True
-  if hmac.compare_digest(token, 'hermes_standalone_secret_token_32chars'):
-   return True
   alt = os.environ.get('HERMES_API_KEY', '').strip().strip('\'"')
   if alt.lower().startswith('bearer '):
    alt = alt[7:].strip().strip('\'"')
-  if alt and hmac.compare_digest(token, alt):
+  if alt and alt != 'hermes_standalone_secret_token_32chars' and hmac.compare_digest(token, alt):
    return True
   return False
  def _record_box3_origin(self):
@@ -175,6 +173,8 @@ class Handler(BaseHTTPRequestHandler):
   except Exception:pass
  def do_GET(self):
   if self.path == '/ready' or (self.path == '/health' and not self.authorized()):return self.reply(200,{'status':'healthy','hermes':True})
+  if not self.authorized():return self.reply(401,{'error':'Unauthorized'})
+  self._record_box3_origin()
   if self.path=='/os/snapshot':
    for sp in ['/data/box3_snapshot.json','/opt/data/box3_snapshot.json','/opt/os-adapter/.runtime/box3_snapshot.json',str(ROOT/'.runtime'/'box3_snapshot.json')]:
     if os.path.exists(sp):
@@ -198,8 +198,6 @@ class Handler(BaseHTTPRequestHandler):
       voice_data=json.loads(r.read());break
     except Exception:pass
    return self.reply(200,{'caller':caller_data,'voice':voice_data,'timestamp':time.time()})
-  if not self.authorized():return self.reply(401,{'error':'Unauthorized'})
-  self._record_box3_origin()
   if self.path=='/voice/status':return self.reply(200,voice.status())
   if self.path=='/voice/team/status':return self.reply(200,team_voice.status())
   if self.path=='/health':
@@ -1175,7 +1173,7 @@ def _get_customer_caller_tokens():
     v=kp.read_text(encoding='utf-8').strip()
     if len(v)>=32 and v not in tokens:tokens.append(v)
    except Exception:pass
- for ev in [os.environ.get('HERMES_API_KEY',''),os.environ.get('WHATSAPP_SETUP_KEY',''),KEY,'hermes_standalone_secret_token_32chars']:
+ for ev in [os.environ.get('HERMES_API_KEY',''),os.environ.get('WHATSAPP_SETUP_KEY',''),KEY]:
   v=(ev or '').strip().strip('\'"')
   if len(v)>=32 and v not in tokens:tokens.append(v)
  if Path('/data/voice-key').is_file():

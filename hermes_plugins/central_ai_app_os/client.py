@@ -77,7 +77,8 @@ def _read_env_key(name):
 
 
 def _hermes_api_key():
-    return _read_env_key("HERMES_API_KEY") or "hermes_standalone_secret_token_32chars"
+    key = _read_env_key("HERMES_API_KEY")
+    return "" if key == "hermes_standalone_secret_token_32chars" else key
 
 
 def _is_internal_app_os_url(url):

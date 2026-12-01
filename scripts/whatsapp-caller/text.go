@@ -172,7 +172,7 @@ func(b *textBridge)serve(w http.ResponseWriter,r *http.Request){
 	setupKey:=getSetupKey("/run/secrets/whatsapp_setup_key")
 	envKey:=strings.TrimSpace(getEnv("HERMES_API_KEY","WHATSAPP_SETUP_KEY","VOICE_KEY"))
 	route:=r.Header.Get("X-Leo-Route")
-	authorized:=route!="" || hmac.Equal([]byte(authHeader),[]byte("Bearer "+b.key)) || hmac.Equal([]byte(authHeader),[]byte("Bearer hermes_standalone_secret_token_32chars")) || (len(setupKey)>=32 && hmac.Equal([]byte(authHeader),[]byte("Bearer "+setupKey))) || (len(envKey)>=32 && hmac.Equal([]byte(authHeader),[]byte("Bearer "+envKey)))
+	authorized:=(len(b.key)>=32 && hmac.Equal([]byte(authHeader),[]byte("Bearer "+b.key))) || (len(setupKey)>=32 && hmac.Equal([]byte(authHeader),[]byte("Bearer "+setupKey))) || (len(envKey)>=32 && envKey!="hermes_standalone_secret_token_32chars" && hmac.Equal([]byte(authHeader),[]byte("Bearer "+envKey)))
 	if !authorized{reply(401,map[string]string{"error":"Unauthorized"});return}
 	if !configuredRouteAllowed(route){reply(403,map[string]string{"error":"Route rejected"});return}
  if !b.ready(){reply(503,map[string]string{"error":"Text engine is in standby"});return}
